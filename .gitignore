@@ -1,0 +1,10 @@
+# Never commit real CA certificates or build artifacts.
+certs/*.0
+certs/*.pem
+certs/*.cer
+certs/*.der
+certs/*.crt
+!certs/.gitkeep
+mitm-ca-system-*.zip
+mitm-ca-system.log
+.DS_Store
