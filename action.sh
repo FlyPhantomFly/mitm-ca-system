@@ -32,13 +32,18 @@ for f in "$SRC"/*; do
         continue
     fi
     if [ -e "$MODDIR/certs/$out" ]; then
-        if cmp -s "$tmp_out" "$MODDIR/certs/$out"; then
+        # Compare certificates, not encodings: v1.1.0 wrote non-canonical
+        # PEM line lengths, so normalize the staged copy before comparing.
+        cur="$MODDIR/certs/.current-$out"
+        if cmp -s "$tmp_out" "$MODDIR/certs/$out" || \
+                { sh "$MODDIR/hash-cert.sh" --pem-out "$cur" "$MODDIR/certs/$out" >/dev/null 2>&1 \
+                  && cmp -s "$tmp_out" "$cur"; }; then
             skipped=$((skipped + 1))
         else
             echo "skip (a different CA with the same hash is already staged as $out): $f"
             failed=$((failed + 1))
         fi
-        rm -f "$tmp_out"
+        rm -f "$tmp_out" "$cur"
         continue
     fi
     if mv "$tmp_out" "$MODDIR/certs/$out" 2>/dev/null; then

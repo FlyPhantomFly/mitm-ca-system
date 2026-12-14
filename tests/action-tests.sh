@@ -56,6 +56,16 @@ openssl x509 -in "$T/a.pem" -out "$MOD/certs/$HA" 2>/dev/null
 OUT=$(MITM_SRC=$T/sdcard sh "$MOD/action.sh" 2>&1)
 printf '%s\n' "$OUT" | grep -q '3 already present' && pass "openssl-staged PEM recognised as identical" || fail "openssl PEM treated as different"
 
+# A v1.1.0-staged copy (base64's 76-column lines re-split into 64 + 12)
+# is the same CA in a different encoding.
+openssl x509 -in "$T/a.pem" -outform DER 2>/dev/null | base64 -w 76 \
+    | awk '{ for (i = 1; i <= length($0); i += 64) print substr($0, i, 64) }' > "$T/body"
+{ echo '-----BEGIN CERTIFICATE-----'; cat "$T/body"; echo '-----END CERTIFICATE-----'; } > "$MOD/certs/$HA"
+cmp -s "$MOD/certs/$HA" "$T/a.pem" && fail "fixture is not a v1.1.0-style encoding" || pass "v1.1.0-style encoding fixture built"
+OUT=$(MITM_SRC=$T/sdcard sh "$MOD/action.sh" 2>&1)
+printf '%s\n' "$OUT" | grep -q '3 already present' && pass "v1.1.0-encoded copy recognised as the same CA" || fail "v1.1.0 copy reported as different: $(printf '%s' "$OUT" | tail -n 1)"
+ls -A "$MOD/certs" | grep -q '^\.current-\|^\.staging-' && fail "temp files left after comparison" || pass "comparison leaves no temp files"
+
 # Same file name, different CA: never overwrite.
 printf 'other\n' > "$MOD/certs/$HA"
 OUT=$(MITM_SRC=$T/sdcard sh "$MOD/action.sh" 2>&1)

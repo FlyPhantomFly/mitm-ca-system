@@ -131,7 +131,7 @@ compares zygote's view of both stores with its own and logs a `WARN: zygote
 
 ## Tests
 
-`tests/run-host-tests.sh` runs everything, no device needed (131 checks).
+`tests/run-host-tests.sh` runs everything, no device needed (134 checks).
 It needs `unshare` with user namespaces, `openssl`, `zip`/`unzip` and
 `git`; `busybox` is used when installed.
 
@@ -143,7 +143,7 @@ It needs `unshare` with user namespaces, `openssl`, `zip`/`unzip` and
   bind, system-only rebuild, the zygote-view check, log trimming, BusyBox.
 - `tests/hash-cert-tests.sh` (10): `hash-cert.sh` against OpenSSL,
   including byte-identical PEM output.
-- `tests/action-tests.sh` (17): Action staging of PEM/DER/`.0` files and
+- `tests/action-tests.sh` (20): Action staging of PEM/DER/`.0` files and
   certificate carry-over on update.
 - `tests/package-tests.sh` (21): zip layout and the `--release` guards.
 

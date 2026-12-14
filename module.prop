@@ -1,7 +1,7 @@
 id=mitm-ca-system
 name=MITM CA System Trust
-version=v1.2.0
-versionCode=3
+version=v1.2.1
+versionCode=4
 author=bapirex
 description=Trust custom interception CA certificates (Proxyman, Charles, Burp Suite, mitmproxy) system-wide. Additive only: stock certificates are never removed or overwritten.
 updateJson=https://raw.githubusercontent.com/FlyPhantomFly/mitm-ca-system/main/update.json
