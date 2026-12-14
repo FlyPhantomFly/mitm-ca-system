@@ -2,7 +2,9 @@
 
 Trust your interception proxy's CA certificate system-wide on a rooted
 Android device — for Proxyman, Charles Proxy, Burp Suite, mitmproxy, and
-friends. No app modifications, no per-app config.
+friends. No app modifications. On KernelSU, the apps you intercept must not
+have "Umount modules" set in their App Profile (see
+[Apps still reject the CA](#apps-still-reject-the-ca)).
 
 ## How it works
 
@@ -103,9 +105,39 @@ read the store through zygote's mount namespace:
 ```sh
 su -c 'ls /proc/$(pidof zygote64)/root/apex/com.android.conscrypt/cacerts | wc -l'
 ```
+Zygote's view does not include what KernelSU hides from a given app; see
+[Apps still reject the CA](#apps-still-reject-the-ca).
 The module log lives at
 `/data/adb/modules/mitm-ca-system/mitm-ca-system.log` and is trimmed to its
 last 400 lines once it passes 64 KiB.
+
+## Apps still reject the CA
+
+KernelSU unmounts module mounts for apps whose App Profile has **Umount
+modules** enabled, which is the default for every app without root. With
+susfs the mounts may still be listed in the app's `/proc/self/mountinfo`,
+but its path lookups reach the stock store. Such an app sees only the stock
+certificates and fails with `Trust anchor for certification path not
+found`, even though root, the adb shell and zygote all see the merged
+store.
+
+Turn **Umount modules** off for each app you want to intercept: in the
+KernelSU manager open Superuser, pick the app, choose a custom profile and
+disable Umount modules, then force-stop the app. The app does not need
+root. From a root shell the same setting is:
+
+```sh
+ksud profile get com.example.app > /data/local/tmp/p.json   # note the uid
+# set "use_default": false and "umount_modules": false, then
+ksud profile set /data/local/tmp/p.json
+```
+
+Only the apps you change see module mounts again; root hiding stays in
+place for every other app. Tested on KernelSU Next with susfs v2.4.0: with
+the default profile a test app saw 120 APEX certificates and rejected both
+the mitmproxy and the ProxyPin CA; with Umount modules off it saw 122 and
+completed HTTPS requests through both proxies. Turning off susfs's
+`hide_sus_mnts_for_non_su_procs` alone did not help.
 
 ## Failure handling
 
@@ -124,26 +156,29 @@ belongs to a previous boot. If only the system store failed, only that
 store is rebuilt. It never deletes staging that is still the source of a
 mounted bind. Every run logs the kernel boot id.
 
-`service.sh` runs after zygote has started, so a bind it adds or removes
-may not reach apps until the next reboot. Whenever it changes a bind it
-compares zygote's view of both stores with its own and logs a `WARN: zygote
-… sees …` line if they differ.
+`service.sh` runs after zygote has started, so its repairs are seen by
+root and the adb shell but may not reach apps until the next reboot. On the
+test device a change to the APEX bind made after zygote started never
+reached zygote (the system store bind did). Whenever `service.sh` changes a
+bind it compares zygote's view of both stores with its own and logs a
+`WARN: zygote … sees …` line if they differ; when you see one, reboot.
 
 ## Tests
 
-`tests/run-host-tests.sh` runs everything, no device needed (134 checks).
+`tests/run-host-tests.sh` runs everything, no device needed (142 checks).
 It needs `unshare` with user namespaces, `openssl`, `zip`/`unzip` and
 `git`; `busybox` is used when installed.
 
-- Store scenarios (83 checks): the real `post-fs-data.sh`, `service.sh`
+- Store scenarios (89 checks): the real `post-fs-data.sh`, `service.sh`
   and `uninstall.sh` in a private mount namespace. Happy path, re-run in the
   same boot, certs removed while bound, a faithful reproduction of the
   2026-12-13 zero-certificate failure, late APEX, truncated staging, stale
   state, foreign mounts, collisions, uninstall, upgrade from a v1.1.0
-  bind, system-only rebuild, the zygote-view check, log trimming, BusyBox.
+  bind, system-only rebuild, the zygote-view check, log trimming, umask 0
+  (as KernelSU runs scripts), BusyBox.
 - `tests/hash-cert-tests.sh` (10): `hash-cert.sh` against OpenSSL,
   including byte-identical PEM output.
-- `tests/action-tests.sh` (20): Action staging of PEM/DER/`.0` files and
+- `tests/action-tests.sh` (22): Action staging of PEM/DER/`.0` files and
   certificate carry-over on update.
 - `tests/package-tests.sh` (21): zip layout and the `--release` guards.
 

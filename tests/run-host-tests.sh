@@ -341,6 +341,20 @@ scenario_log_rotation() {
     grep -q 'apex store bound and verified' "$LOG" && pass "new entries kept after trim" || fail "entries lost"
 }
 
+scenario_umask_zero() {
+    echo "scenario: KernelSU runs scripts with umask 0 (nothing may become world-writable)"
+    fixture
+    rm -f "$LOG"
+    ( umask 000; run_script post-fs-data.sh )
+    perms() { stat -c '%a' "$1" 2>/dev/null; }
+    check_eq "$(perms "$WORK")" 700 "staging root is root-only"
+    check_eq "$(perms "$WORK/apex")" 755 "bound apex dir not world-writable"
+    check_eq "$(perms "$WORK/system")" 755 "bound system dir not world-writable"
+    check_eq "$(perms "$STATE")" 644 "state file not world-writable"
+    check_eq "$(perms "$LOG")" 644 "log not world-writable"
+    check_eq "$(find "$WORK" -perm -o+w | wc -l | tr -d ' ')" 0 "no world-writable entry in staging"
+}
+
 scenario_busybox() {
     echo "scenario: busybox ash (closest host analogue of Android sh)"
     command -v busybox >/dev/null 2>&1 || { echo "  skip (busybox not installed)"; return 0; }
@@ -369,6 +383,7 @@ scenario_legacy_bind
 scenario_system_only_rebuild
 scenario_zygote_view
 scenario_log_rotation
+scenario_umask_zero
 scenario_busybox
 
 cleanup_mounts

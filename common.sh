@@ -8,6 +8,9 @@
 # mount namespace. On device the defaults below are always used.
 
 MODDIR=${MODDIR:-${0%/*}}
+# KernelSU runs module scripts with umask 0: without this, every file and
+# directory created here (staging, state, log) would be world-writable.
+umask 022
 APEX_CACERTS=${MITM_APEX_CACERTS:-/apex/com.android.conscrypt/cacerts}
 SYS_CACERTS=${MITM_SYS_CACERTS:-/system/etc/security/cacerts}
 # Staging lives under /data/adb (root-only). v1.0.0/v1.1.0 staged under

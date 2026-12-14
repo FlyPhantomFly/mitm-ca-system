@@ -6,6 +6,7 @@
 # name is always the computed <subject_hash_old>.0 and the content is
 # normalized PEM, so a misnamed or corrupt .0 can never be staged.
 MODDIR=${0%/*}
+umask 022   # KernelSU runs module scripts with umask 0
 SRC=${MITM_SRC:-/sdcard/mitm-certs}
 
 added=0

@@ -5,6 +5,7 @@
 # and legacy. Running it by hand (su -c sh .../uninstall.sh) restores the
 # stock stores immediately, in the running session.
 MODDIR=${0%/*}
+umask 022
 [ -f "$MODDIR/common.sh" ] || exit 0
 . "$MODDIR/common.sh"
 

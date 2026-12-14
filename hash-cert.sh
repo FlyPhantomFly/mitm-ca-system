@@ -12,6 +12,8 @@
 # subject Name, the 6th child of tbsCertificate
 # ([0] version?, serial, sig-alg, issuer, validity, subject, ...).
 
+umask 022   # KernelSU runs module scripts with umask 0
+
 HEX=""
 LEN=0
 HDR=0

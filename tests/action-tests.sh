@@ -79,6 +79,12 @@ sh "$REPO/hash-cert.sh" "$T/a.pem" >/dev/null 2>&1
 after=$(ls -A /tmp | grep -c '^hashcert\.' || true)
 [ "$after" -le "$before" ] && pass "hash-cert removes its temp dir" || fail "hash-cert leaked a temp dir"
 
+# Action under umask 0 (as KernelSU runs it) must not create writable files.
+rm -rf "$MOD/certs"
+( umask 000; MITM_SRC=$T/sdcard sh "$MOD/action.sh" >/dev/null 2>&1 )
+[ "$(stat -c %a "$MOD/certs")" = 755 ] && pass "certs/ created 755 under umask 0" || fail "certs/ is $(stat -c %a "$MOD/certs") under umask 0"
+[ "$(find "$MOD/certs" -perm -o+w | wc -l | tr -d ' ')" = 0 ] && pass "no world-writable staged CA" || fail "world-writable staged CA"
+
 # customize.sh: an update must keep CAs staged through Action.
 OLD=$T/old-install/certs
 NEW=$T/modules_update
