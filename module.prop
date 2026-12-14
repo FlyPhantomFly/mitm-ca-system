@@ -4,4 +4,4 @@ version=v1.2.2
 versionCode=5
 author=bapirex+flyphantomfly
 description=Trust custom interception CA certificates (Proxyman, Charles, Burp Suite, mitmproxy) system-wide. Additive only: stock certificates are never removed or overwritten.
-updateJson=https://raw.githubusercontent.com/FlyPhantomFly/mitm-ca-system/main/update.json
+updateJson=https://raw.githubusercontent.com/bapirex/mitm-ca-system/main/update.json
