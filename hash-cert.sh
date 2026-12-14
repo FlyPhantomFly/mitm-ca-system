@@ -2,7 +2,8 @@
 # hash-cert.sh [--pem-out FILE] <certfile>
 # Prints "<subject_hash_old>.0" for the certificate. With --pem-out, also
 # writes the normalized PEM encoding there (handy for trust-store staging).
-# Only needs: sh, expr, base64, md5sum, xxd, mktemp (BusyBox set is plenty).
+# Only needs: sh, awk, base64, cmp, cut, grep, md5sum, mktemp, tr, xxd
+# (toybox or BusyBox provide all of them).
 # POSIX-sh clean on purpose (dash, BusyBox ash, mksh, bash), no bashisms.
 #
 # Algorithm (matches `openssl x509 -subject_hash_old`):
@@ -65,11 +66,19 @@ main() {
     fi
     [ -n "$1" ] || { echo "usage: hash-cert.sh [--pem-out FILE] <cert-file>" >&2; return 2; }
     [ -f "$1" ] || { echo "hash-cert: not found: $1" >&2; return 2; }
-    _tmp=$(mktemp /tmp/hashcert.XXXXXX) || return 2
-    _der="$_tmp.der"
-    _subj="$_tmp.subj"
+    # Private temp dir (mode 0700): Android has no /tmp, so fall back to
+    # /data/local/tmp; nothing predictable is created in a shared directory.
+    _tmp=""
+    for _d in "${TMPDIR:-}" /tmp /data/local/tmp; do
+        [ -n "$_d" ] && [ -d "$_d" ] && [ -w "$_d" ] || continue
+        _tmp=$(mktemp -d "$_d/hashcert.XXXXXX" 2>/dev/null) && break
+        _tmp=""
+    done
+    [ -n "$_tmp" ] || { echo "hash-cert: no writable temp directory" >&2; return 2; }
+    _der="$_tmp/cert.der"
+    _subj="$_tmp/subject.der"
     # shellcheck disable=SC2064
-    trap "rm -f '$_tmp' '$_der' '$_subj'" EXIT INT TERM
+    trap "rm -rf '$_tmp'" EXIT INT TERM
 
     if grep -q -- '-----BEGIN CERTIFICATE-----' "$1" 2>/dev/null; then
         # PEM armor (first cert if several): strip headers, base64-decode
@@ -126,7 +135,9 @@ main() {
         _pem_tmp="$PEM_OUT.tmp.$$"
         {
             printf '%s\n' '-----BEGIN CERTIFICATE-----'
-            base64 < "$_der" 2>/dev/null \
+            # base64 wraps at 76 by default: join first, then wrap at 64 so
+            # the output is canonical PEM (identical to openssl x509 -out).
+            base64 < "$_der" 2>/dev/null | tr -d '\n' \
                 | awk '{ for (i = 1; i <= length($0); i += 64) print substr($0, i, 64) }'
             printf '%s\n' '-----END CERTIFICATE-----'
         } > "$_pem_tmp" 2>/dev/null

@@ -35,6 +35,30 @@ printf '%s\n' "$LIST" | grep -q '\.git/' && fail ".git leaked into zip" || pass 
 printf '%s\n' "$LIST" | grep -q ' tests/' && fail "tests/ leaked into zip" || pass "tests/ not shipped"
 printf '%s\n' "$LIST" | grep -q 'tools/add-cert\.sh$' && pass "tools packaged" || fail "tools missing"
 
+# --release: built from the committed tree only, never with a CA inside.
+if command -v git >/dev/null 2>&1; then
+    G="git -C $T/repo -c user.name=test -c user.email=test@invalid -c commit.gpgsign=false"
+    rm -f "$ZIP"
+    $G init -q && $G add -A && $G commit -qm fixture || { echo "git fixture failed" >&2; exit 1; }
+    if sh "$T/repo/tools/make-zip.sh" --release >/dev/null 2>&1; then
+        pass "--release builds from a clean tree"
+    else
+        fail "--release failed on a clean tree"
+    fi
+    unzip -l "$ZIP" 2>/dev/null | grep -q 'certs/[^/]*\.0$' \
+        && fail "--release shipped a locally staged CA" || pass "--release ignores locally staged (gitignored) CAs"
+    unzip -l "$ZIP" 2>/dev/null | grep -q ' post-fs-data\.sh$' && pass "--release zip has the module scripts" || fail "--release zip incomplete"
+    echo "# local edit" >> "$T/repo/README.md"
+    sh "$T/repo/tools/make-zip.sh" --release >/dev/null 2>&1 \
+        && fail "--release accepted uncommitted changes" || pass "--release refuses uncommitted changes"
+    $G checkout -q -- README.md
+    $G add -f certs/ffff0001.0 && $G commit -qm "commit a CA"
+    sh "$T/repo/tools/make-zip.sh" --release >/dev/null 2>&1 \
+        && fail "--release shipped a committed CA" || pass "--release refuses a committed CA"
+else
+    echo "  skip --release checks (git not installed)"
+fi
+
 if [ "$FAILED" -eq 0 ]; then
     echo "PASS: $PASSES checks passed, 0 failed"
     exit 0

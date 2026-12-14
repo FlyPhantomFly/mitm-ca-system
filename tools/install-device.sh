@@ -45,17 +45,17 @@ n_certs=$(ls "$MODDIR"/certs/*.0 2>/dev/null | wc -l)
 
 # The destination must NOT exist: adb push nests the source inside an
 # existing directory (dir/dir/…), which breaks the layout and dotfiles.
-# The unique path also stays clear of the module's OWN work directory
-# (/data/local/tmp/mitm-ca-system — post-fs-data.sh builds the merged
-# store there as root; do not touch it).
+# The unique path also stays clear of the legacy work directory
+# /data/local/tmp/mitm-ca-system that v1.0.0/v1.1.0 staged into.
 adb $SERIAL_ARGS shell "rm -rf $TMP_SRC" >/dev/null 2>&1 || true
 
 echo "install-device: pushing $MODDIR ($n_certs staged cert(s)) via $TMP_SRC"
 adb $SERIAL_ARGS push "$MODDIR" "$TMP_SRC" >/dev/null || die "adb push failed"
 
-# One su call: replace the installed module with this copy, drop VCS files,
-# fix ownership, restore the executable bits adb push may have flattened.
-adb $SERIAL_ARGS shell "su -c 'rm -rf $MOD_DST && cp -a $TMP_SRC $MOD_DST && rm -rf $MOD_DST/.git $MOD_DST/.gitignore && chown -R root:root $MOD_DST && chmod 755 $MOD_DST/post-fs-data.sh $MOD_DST/service.sh $MOD_DST/action.sh $MOD_DST/customize.sh $MOD_DST/uninstall.sh $MOD_DST/hash-cert.sh; chmod 644 $MOD_DST/common.sh 2>/dev/null; true'" \
+# One su call: keep CAs staged on the device (Action button) that this copy
+# does not ship, replace the installed module with this copy, drop VCS
+# files, fix ownership, restore the executable bits adb push may flatten.
+adb $SERIAL_ARGS shell "su -c 'for f in $MOD_DST/certs/*.0; do [ -f \$f ] || continue; [ -e $TMP_SRC/certs/\${f##*/} ] || cp \$f $TMP_SRC/certs/; done; rm -rf $MOD_DST && cp -a $TMP_SRC $MOD_DST && rm -rf $MOD_DST/.git $MOD_DST/.gitignore && chown -R root:root $MOD_DST && chmod 755 $MOD_DST/post-fs-data.sh $MOD_DST/service.sh $MOD_DST/action.sh $MOD_DST/customize.sh $MOD_DST/uninstall.sh $MOD_DST/hash-cert.sh; chmod 644 $MOD_DST/common.sh 2>/dev/null; true'" \
     || die "su install failed (is the device rooted with KernelSU?)"
 
 if adb $SERIAL_ARGS shell "su -c 'test -f $MOD_DST/module.prop'" >/dev/null 2>&1; then

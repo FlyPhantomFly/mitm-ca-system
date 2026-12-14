@@ -32,6 +32,7 @@ STATE=$T/state
 LOG=$T/module.log
 APEX_LATE=$T/apex-late
 FOREIGN=$T/foreign-empty
+LEGACY=$T/legacy/mitm-ca-system
 
 FAILED=0
 PASSES=0
@@ -58,21 +59,14 @@ cleanup_mounts() {
     return 1
 }
 
-fsroot() {  # same derivation as common.sh fs_root, for assertions
-    cd "$1" 2>/dev/null || return 1
-    _p=$(pwd -P 2>/dev/null) || _p=$1
-    cd - >/dev/null 2>&1 || cd "$REPO" || true
-    awk -v p="$_p" '
-        { mp=$5; gsub(/\\040/, " ", mp)
-          if (length(mp) > len && substr(p,1,length(mp)) == mp &&
-              (length(p)==length(mp) || substr(p,length(mp)+1,1)=="/")) { len=length(mp); best=mp } }
-        END { if (len==0) exit 1; r=substr(p,len+1); if (r=="") r="/"; print r }
-    ' /proc/self/mountinfo
+fsroot() {  # common.sh's own fs_root, for assertions
+    ( MODDIR=$REPO MITM_LOG=/dev/null; . "$REPO/common.sh"; fs_root "$1" )
 }
 
 fixture() {
     cleanup_mounts || exit 1
-    rm -rf "$T/work" "$STATE" "$STATE".* "$LOG"
+    rm -rf "$T/work" "$STATE" "$STATE".* "$LOG" "$T/legacy"
+    mkdir -p "$T/legacy"
     rm -rf "$APEX_LATE"; mkdir -p "$APEX_LATE"
     mkdir -p "$LIVE/apex" "$LIVE/system" "$CERTS"
     # base stock: what the OS normally has before the module binds anything
@@ -111,6 +105,7 @@ run_script() {  # $1 = script, rest = env overrides as KEY=VAL
     shift
     env MITM_APEX_CACERTS=$LIVE/apex MITM_SYS_CACERTS=$LIVE/system \
         MITM_WORK=$WORK MITM_STATE=$STATE MITM_LOG=$LOG MITM_CERTS=$CERTS \
+        MITM_LEGACY_WORK=$LEGACY MITM_LEGACY_STATE=$LEGACY.state \
         MITM_APEX_WAIT=0 MITM_RETRY_TRIES=1 MITM_RETRY_SLEEP=0 "$@" \
         ${MITM_TEST_SH:-sh} "$REPO/$_script"
 }
@@ -276,6 +271,76 @@ scenario_uninstall() {
     [ -e "$STATE" ] && fail "state file still present after uninstall" || pass "state file removed"
 }
 
+scenario_legacy_bind() {
+    echo "scenario: upgrade from v1.1.0 in the same kernel boot (legacy /data/local/tmp bind)"
+    fixture
+    mkdir -p "$LEGACY/apex" "$LEGACY/system"
+    cp "$APEX_STOCK"/* "$LEGACY/apex/"
+    cp "$SYS_STOCK"/* "$LEGACY/system/"
+    printf 'v2 x\n' > "$LEGACY.state"
+    mount --bind "$LEGACY/apex" "$LIVE/apex"
+    mount --bind "$LEGACY/system" "$LIVE/system"
+    run_script post-fs-data.sh
+    check_eq "$(root_of "$LIVE/apex")" "$(fsroot "$WORK/apex")" "legacy apex bind replaced by the new staging"
+    check_eq "$(awk -v l="$LEGACY" 'index($4, l) || index($4, "/legacy/") {n++} END {print n+0}' /proc/self/mountinfo)" 0 "no legacy bind left"
+    check_eq "$(count "$LIVE/apex")" 122 "apex store complete after upgrade"
+    check_eq "$(count "$LIVE/system")" 151 "system store complete after upgrade"
+    [ -e "$LEGACY" ] || [ -e "$LEGACY.state" ] && fail "legacy staging left behind" || pass "legacy staging removed"
+    grep -q 'removed stale bind' "$LOG" && pass "legacy bind recognised as ours" || fail "legacy bind treated as foreign"
+}
+
+scenario_system_only_rebuild() {
+    echo "scenario: only the system store failed; service.sh must not touch the apex bind"
+    fixture
+    run_script post-fs-data.sh
+    apex_before=$(root_of "$LIVE/apex")
+    umount "$LIVE/system"
+    rm -rf "$WORK/system"
+    read -r v b ts as aa ao ss sa so < "$STATE"
+    printf '%s %s %s %s %s %s 0 0 0\n' "$v" "$b" "$ts" "$as" "$aa" "$ao" > "$STATE"
+    : > "$LOG"
+    run_script service.sh
+    grep -q 'rebuilding the system store only' "$LOG" && pass "system-only rebuild chosen" || fail "system-only rebuild not chosen"
+    grep -q 'rebuilding from stock' "$LOG" && fail "full rebuild churned the apex store" || pass "no full rebuild"
+    grep -q 'apex store unhealthy\|removed our bind on' "$LOG" && fail "apex bind was disturbed" || pass "apex bind left alone"
+    check_eq "$(root_of "$LIVE/apex")" "$apex_before" "apex bind unchanged"
+    check_eq "$(count "$LIVE/system")" 151 "system store rebuilt and bound"
+    grep -q 'all stores healthy' "$LOG" && pass "service.sh reports healthy" || fail "service.sh did not finish healthy"
+}
+
+scenario_zygote_view() {
+    echo "scenario: service.sh compares its result with zygote's mount namespace"
+    fixture
+    run_script post-fs-data.sh
+    # a process in its own mount namespace that never got our apex bind
+    rm -f "$T/ns-ready"
+    unshare -m --propagation private sh -c "umount -l '$LIVE/apex'; touch '$T/ns-ready'; exec sleep 30" &
+    nspid=$!
+    n=0
+    while [ ! -e "$T/ns-ready" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+    rm -f "$WORK/apex/"*   # force a repair so service.sh changes a bind
+    : > "$LOG"
+    run_script service.sh MITM_ZYGOTE_PIDS="$nspid"
+    check_eq "$(count "$LIVE/apex")" 122 "apex store repaired in our namespace"
+    grep -q "WARN: zygote $nspid sees apex 120" "$LOG" && pass "stale app-side view reported" || fail "zygote mismatch not reported"
+    kill "$nspid" 2>/dev/null; wait "$nspid" 2>/dev/null
+    rm -f "$WORK/apex/"*
+    : > "$LOG"
+    run_script service.sh MITM_ZYGOTE_PIDS="$$"
+    grep -q "zygote $$ sees the same stores" "$LOG" && pass "matching zygote view logged" || fail "matching zygote view not logged"
+}
+
+scenario_log_rotation() {
+    echo "scenario: log stays bounded"
+    fixture
+    n=0
+    while [ "$n" -lt 2000 ]; do echo "filler line $n ........................................"; n=$((n + 1)); done > "$LOG"
+    run_script post-fs-data.sh MITM_LOG_MAX=4096
+    lines=$(wc -l < "$LOG" | tr -d ' ')
+    [ "$lines" -le 420 ] && pass "log trimmed ($lines lines)" || fail "log not trimmed ($lines lines)"
+    grep -q 'apex store bound and verified' "$LOG" && pass "new entries kept after trim" || fail "entries lost"
+}
+
 scenario_busybox() {
     echo "scenario: busybox ash (closest host analogue of Android sh)"
     command -v busybox >/dev/null 2>&1 || { echo "  skip (busybox not installed)"; return 0; }
@@ -300,6 +365,10 @@ scenario_partial_staging
 scenario_state_previous_boot
 scenario_foreign_and_collision
 scenario_uninstall
+scenario_legacy_bind
+scenario_system_only_rebuild
+scenario_zygote_view
+scenario_log_rotation
 scenario_busybox
 
 cleanup_mounts
@@ -307,6 +376,13 @@ rm -rf "$T"
 echo
 echo "hash-cert.sh (OpenSSL cross-check):"
 if sh "$REPO/tests/hash-cert-tests.sh"; then
+    :
+else
+    FAILED=$((FAILED + 1))
+fi
+echo
+echo "action.sh / customize.sh (on-device staging):"
+if sh "$REPO/tests/action-tests.sh"; then
     :
 else
     FAILED=$((FAILED + 1))
@@ -320,7 +396,7 @@ else
 fi
 echo
 if [ "$FAILED" -eq 0 ]; then
-    echo "PASS: $PASSES store checks + hash-cert + packaging checks, 0 failed"
+    echo "PASS: $PASSES store checks + hash-cert + action + packaging checks, 0 failed"
     exit 0
 fi
 echo "FAIL: $FAILED check group(s) failed, $PASSES store checks passed"

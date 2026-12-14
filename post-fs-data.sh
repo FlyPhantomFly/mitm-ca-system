@@ -1,12 +1,14 @@
 #!/system/bin/sh
 # post-fs-data.sh - merge custom CA certs over both system trust stores.
-# Runs pre-zygote, so every app process inherits the merged view.
-# Additive only: each store is rebuilt from ITS OWN stock directory, so
-# store-specific stock certs are preserved; a staged file whose name
-# collides with a *different* stock cert is skipped.
+# Runs pre-zygote (KernelSU blocks boot for at most 10 s here), so apps
+# forked later inherit the merged view. Additive only: each store is
+# rebuilt from ITS OWN stock directory, so store-specific stock certs are
+# preserved; a staged file whose name collides with a *different* stock
+# cert is skipped.
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 
+rotate_log
 log "post-fs-data start (boot $BOOT_ID)"
 
 n_custom=$(custom_count)
@@ -15,13 +17,17 @@ if [ "$n_custom" -eq 0 ]; then
     # A bind from an earlier run in this boot must not survive after the
     # certs were removed: put the stock stores back.
     remove_mitm_binds
-    rm -rf "$WORK" "$STATE" 2>/dev/null
+    if ! mount_is_mitm "$APEX_CACERTS" && ! mount_is_mitm "$SYS_CACERTS"; then
+        rm -rf "$WORK" "$STATE" 2>/dev/null
+        remove_legacy_staging
+    fi
     exit 0
 fi
 
 # A previous run in the same kernel boot (soft reboot, or a retried
-# post-fs-data) may still have our bind in place. Remove it BEFORE touching
-# the staging dirs: rm -rf of a live bind source is exactly what leaves the
+# post-fs-data) may still have our bind in place, possibly from the legacy
+# staging path of an older version. Remove it BEFORE touching the staging
+# dirs: rm -rf of a live bind source is exactly what leaves the
 # ".../deleted" empty store this module must never create.
 for mp in "$APEX_CACERTS" "$SYS_CACERTS"; do
     if mount_is_mitm "$mp"; then
@@ -31,13 +37,15 @@ for mp in "$APEX_CACERTS" "$SYS_CACERTS"; do
             log "FATAL: cannot unmount stale bind on $mp; refusing to touch staging"
             exit 0
         fi
-    elif [ -n "$(mount_root "$mp")" ]; then
-        log "WARN: $mp already has a foreign mount ($(mount_root "$mp"))"
+    elif foreign=$(mount_root "$mp"); then
+        log "WARN: $mp already has a foreign mount ($foreign)"
     fi
 done
+remove_legacy_staging
 
 # APEX may not be populated yet this early. Wait for a NON-EMPTY store:
 # binding a store with zero stock certs is worse than no module at all.
+# The wait is short because boot resumes after 10 s regardless.
 i=0
 while ! apex_ready; do
     [ "$i" -ge "$APEX_WAIT" ] && break
@@ -52,6 +60,7 @@ fi
 
 rm -rf "$WORK" || { log "FATAL: cannot clear $WORK"; exit 0; }
 mkdir -p "$WORK" || { log "FATAL: cannot create $WORK"; exit 0; }
+chmod 700 "$WORK" 2>/dev/null
 
 A_OK=0
 S_OK=0

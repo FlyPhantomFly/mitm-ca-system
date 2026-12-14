@@ -18,6 +18,9 @@ lacks, and vice versa). The result is bind-mounted only after it has been
 verified: right mount source, right file count, every byte identical to the
 staged copy. If verification fails the bind is removed again, so a failed
 boot leaves the stock stores visible instead of a partial or empty one.
+The merged stores are staged under `/data/adb/mitm-ca-system` (root-only;
+v1.0.0/v1.1.0 used `/data/local/tmp`, which the adb shell user can modify,
+and that legacy location is cleaned up automatically).
 
 Merging is **additive only**: stock certificates are copied through
 untouched. A staged file whose name collides with a *different* stock
@@ -37,6 +40,9 @@ on the phone.
    `mitm-ca-system-vX.Y.Z.zip` → **reboot**.
 2. No metamodule required (the module bind-mounts directly; it does not
    rely on `system/` overlay mounting).
+3. Updating over an existing install keeps every CA that was staged on the
+   device through the Action button (`customize.sh` carries them over;
+   `tools/install-device.sh` does the same).
 
 From a terminal with `adb` and a rooted device connected:
 
@@ -52,13 +58,21 @@ tools/install-device.sh -s SERIAL -r  # pick a device
 tools/add-cert.sh ~/Downloads/charles-proxy-ssl-cert.cer  # .pem/.crt/.cer/.der
 tools/make-zip.sh   # rebuild the flashable zip, reinstall, reboot
 ```
+This personal zip **contains your CA** — install it only on your own
+devices and never publish it. Public releases are built with
+`tools/make-zip.sh --release`, which packages only the committed tree and
+refuses to build if a CA certificate would end up inside.
 
 **B. Entirely on-device:** copy the cert file(s) to `/sdcard/mitm-certs/`,
 open the module in the KernelSU manager and tap **Action** — new certs
-are hashed and staged automatically. Reboot to apply.
+are hashed and staged automatically. Reboot to apply. Every file is
+parsed, including `.0` files: a misnamed `.0` is staged under its real
+hash, and a file that is not a certificate is refused.
 
 **C. Pre-hashed:** drop `<hash>.0` files straight into the module's
-`certs/` (or `/sdcard/mitm-certs/`), reinstall/reboot.
+`certs/` on the laptop, rebuild with `tools/make-zip.sh`, reinstall and
+reboot. These are not checked on the device, so the name must be the
+`openssl x509 -subject_hash_old` value (use path A when unsure).
 
 ## Per-tool CA export cheatsheet
 
@@ -83,52 +97,80 @@ su -c 'grep mitm-ca-system /data/adb/modules/mitm-ca-system/mitm-ca-system.log |
 ```
 The log should end with `bound and verified` (or
 `service.sh: all stores healthy`) lines. Then point your proxy at the device
-and confirm a TLS handshake for an intercepted host. The module log lives at
-`/data/adb/modules/mitm-ca-system/mitm-ca-system.log`.
+and confirm a TLS handshake for an intercepted host **from an app**: a root
+shell and an app can see different mounts. To check what apps inherit,
+read the store through zygote's mount namespace:
+```sh
+su -c 'ls /proc/$(pidof zygote64)/root/apex/com.android.conscrypt/cacerts | wc -l'
+```
+The module log lives at
+`/data/adb/modules/mitm-ca-system/mitm-ca-system.log` and is trimmed to its
+last 400 lines once it passes 64 KiB.
 
 ## Failure handling
 
-`post-fs-data.sh` waits up to 20 s for a **non-empty** APEX store. If it
-still is not populated, nothing is bound at all and the stock stores stay
-visible — a zero-certificate trust store is never exposed.
+KernelSU blocks boot for at most 10 s while `post-fs-data.sh` runs, and
+only binds made before zygote starts are inherited by apps. The script
+therefore waits at most 6 s for a **non-empty** APEX store. If it still is
+not populated, nothing is bound at all and the stock stores stay visible:
+a zero-certificate trust store is never exposed.
 
 `service.sh` runs at `late_start` and repeats up to 6 times (10 s apart)
 until both stores verify. It does not trust a mount just because a mount
-exists at the path: it compares the mount source, the file count and the
-contents against the staged directory, removes its own stale bind if the
-source was deleted, and rebuilds when the state file belongs to a previous
-boot. Boots where both stores verified are logged with the kernel boot id.
+exists at the path: it compares the mount source (device and path), the
+file count and the contents against the staged directory, removes its own
+stale bind if the source was deleted, and rebuilds when the state file
+belongs to a previous boot. If only the system store failed, only that
+store is rebuilt. It never deletes staging that is still the source of a
+mounted bind. Every run logs the kernel boot id.
 
-Uninstalling the module unmounts its binds and removes the staging data
-immediately; a reboot is still the clean way to return to stock TLS.
+`service.sh` runs after zygote has started, so a bind it adds or removes
+may not reach apps until the next reboot. Whenever it changes a bind it
+compares zygote's view of both stores with its own and logs a `WARN: zygote
+… sees …` line if they differ.
 
 ## Tests
 
-`tests/run-host-tests.sh` exercises the real scripts in a private mount
-namespace (needs `unshare`) and cross-checks `hash-cert.sh` against OpenSSL.
-It covers the happy path, a re-run in the same boot, an APEX store that
-activates late, a partially deleted staging dir, stale state from a previous
-boot, colliding certificates, foreign mounts, uninstall, and a faithful
-reproduction of the 2026-12-13 zero-certificate failure. It also checks the
-flashable zip contents. 91 checks, no device needed.
+`tests/run-host-tests.sh` runs everything, no device needed (131 checks).
+It needs `unshare` with user namespaces, `openssl`, `zip`/`unzip` and
+`git`; `busybox` is used when installed.
+
+- Store scenarios (83 checks): the real `post-fs-data.sh`, `service.sh`
+  and `uninstall.sh` in a private mount namespace. Happy path, re-run in the
+  same boot, certs removed while bound, a faithful reproduction of the
+  2026-12-13 zero-certificate failure, late APEX, truncated staging, stale
+  state, foreign mounts, collisions, uninstall, upgrade from a v1.1.0
+  bind, system-only rebuild, the zygote-view check, log trimming, BusyBox.
+- `tests/hash-cert-tests.sh` (10): `hash-cert.sh` against OpenSSL,
+  including byte-identical PEM output.
+- `tests/action-tests.sh` (17): Action staging of PEM/DER/`.0` files and
+  certificate carry-over on update.
+- `tests/package-tests.sh` (21): zip layout and the `--release` guards.
 
 ## Uninstall
 
-Remove the module in the KernelSU manager and reboot. Bind mounts vanish;
-the stock certificate stores were never touched.
+Remove the module in the KernelSU manager and reboot. KernelSU removes the
+module at that boot and runs `uninstall.sh`, which deletes the staging
+data; the binds are gone because the module no longer runs. The stock
+certificate stores were never touched. To restore stock trust without a
+reboot, run `su -c sh /data/adb/modules/mitm-ca-system/uninstall.sh`.
 
 ## Files
 
 - `module.prop` – module metadata
 - `common.sh` – shared paths, logging, mount/verification helpers
 - `post-fs-data.sh` – pre-zygote merge + verified bind of both stores (blocking stage)
-- `service.sh` – late_start safety net, re-applies binds if APEX was late
+- `service.sh` – late_start safety net: verifies, repairs or rebuilds the
+  binds and checks zygote's view
 - `action.sh` – on-demand rescan of `/sdcard/mitm-certs`
 - `hash-cert.sh` – on-device `<subject_hash_old>.0` computation and PEM
   normalization (PEM/DER; pure shell, no OpenSSL on the phone)
-- `customize.sh` / `uninstall.sh` – install permissions / immediate cleanup
+- `customize.sh` – install permissions; keeps device-staged CAs on update
+- `uninstall.sh` – unmounts our binds and removes staging (run by KernelSU on removal)
 - `tools/add-cert.sh`, `tools/make-zip.sh`, `tools/install-device.sh` – laptop helpers
-- `tests/run-host-tests.sh` – host regression suite (mount namespace)
+- `tests/run-host-tests.sh` – host regression suite; runs
+  `tests/hash-cert-tests.sh`, `tests/action-tests.sh` and
+  `tests/package-tests.sh` too
 - `certs/` – your staged CAs (gitignored; never commit real certs)
 
 ## License
