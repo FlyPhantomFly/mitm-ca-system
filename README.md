@@ -208,6 +208,17 @@ reboot, run `su -c sh /data/adb/modules/mitm-ca-system/uninstall.sh`.
   `tests/package-tests.sh` too
 - `certs/` – your staged CAs (gitignored; never commit real certs)
 
+## Community
+
+<p align="center">
+  <a href="https://t.me/+WeB9czfzI54zNWY5">
+    <img src="https://img.shields.io/badge/Telegram-Reverse%20Engineering%20Discussion-2CA5E0?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram: Reverse Engineering Discussion" />
+  </a><br />
+  <a href="https://t.me/Fly_Phantom_Fly">
+    <img src="https://img.shields.io/badge/Telegram-%40Fly__Phantom__Fly-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram: @Fly_Phantom_Fly" />
+  </a>
+</p>
+
 ## License
 
 MIT. Not affiliated with Proxyman, Charles, Burp Suite, Wireshark, or KernelSU.
